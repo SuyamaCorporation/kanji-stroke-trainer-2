@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>漢字 筆順なぞり練習</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .washi {
+    background-color: #f5ebd6;
+    background-image:
+      radial-gradient(circle at 20% 30%, rgba(160,82,45,0.07) 0, transparent 40%),
+      radial-gradient(circle at 80% 70%, rgba(160,82,45,0.07) 0, transparent 40%),
+      repeating-linear-gradient(45deg, rgba(180,140,90,0.04) 0 2px, transparent 2px 6px);
+    min-height: 100vh;
+  }
+  .accent { color: #b91c1c; }
+  .stroke-guide { stroke: #c2410c; stroke-width: 6; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .stroke-anim { stroke: #b91c1c; stroke-width: 8; fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1000; stroke-dashoffset: 1000; transition: stroke-dashoffset 1.4s ease-out; }
+  .stroke-anim.show { stroke-dashoffset: 0; }
+  .tab-btn { padding: 6px 10px; border-radius: 999px; background: #fef3c7; color: #78350f; font-weight: 700; transition: transform 0.1s ease; }
+  .tab-btn:hover { transform: translateY(-1px); }
+  .tab-btn.active { background: #b91c1c; color: #fef3c7; }
+  canvas#pad { background: rgba(255,255,255,0.7); border: 2px dashed #b45309; touch-action: none; }
+  .score-card { background: linear-gradient(135deg, #fef3c7 0%, #fde68a 60%, #fbbf24 100%); }
+  .glow { text-shadow: 0 0 12px rgba(185, 28, 28, 0.5); }
+  .pop { animation: pop 0.4s ease-out; }
+  @keyframes pop {
+    0% { transform: scale(0.6); opacity: 0; }
+    60% { transform: scale(1.2); }
+    100% { transform: scale(1); opacity: 1; }
+  }
+</style>
+</head>
+<body class="washi text-stone-800 py-6 px-4">
+<main class="max-w-3xl mx-auto">
+  <header class="mb-5 text-center">
+    <h1 class="text-3xl font-bold accent glow">🖌️ 漢字 筆順なぞり練習</h1>
+    <p class="text-sm text-stone-700 mt-1">12字の筆順をアニメ確認 → なぞって採点</p>
+  </header>
+
+  <section class="mb-4">
+    <div id="tabs" class="flex flex-wrap gap-2 justify-center" role="tablist" aria-label="漢字選択"></div>
+  </section>
+
+  <section class="grid md:grid-cols-2 gap-4">
+    <div class="bg-white/60 rounded-2xl p-4 backdrop-blur">
+      <div class="flex justify-between items-center mb-2">
+        <h2 class="text-sm font-bold text-stone-700">筆順アニメ</h2>
+        <button id="play-anim" class="text-xs px-3 py-1 rounded-lg bg-amber-300 hover:bg-amber-200 text-stone-800 font-bold" aria-label="筆順アニメ再生">▶ 再生</button>
+      </div>
+      <svg id="guide" viewBox="0 0 200 200" class="w-full aspect-square bg-stone-50 rounded-lg" aria-label="筆順ガイド"></svg>
+      <p id="stroke-count" class="text-xs text-stone-600 mt-2 text-center" aria-live="polite"></p>
+    </div>
+
+    <div class="bg-white/60 rounded-2xl p-4 backdrop-blur">
+      <div class="flex justify-between items-center mb-2">
+        <h2 class="text-sm font-bold text-stone-700">なぞりエリア</h2>
+        <div class="flex gap-1">
+          <button id="clear-pad" class="text-xs px-3 py-1 rounded-lg bg-stone-200 hover:bg-stone-300 text-stone-800" aria-label="クリア">クリア</button>
+          <button id="score-btn" class="text-xs px-3 py-1 rounded-lg bg-rose-700 hover:bg-rose-600 text-white font-bold" aria-label="採点">採点</button>
+        </div>
+      </div>
+      <canvas id="pad" width="400" height="400" class="w-full aspect-square rounded-lg" aria-label="筆跡入力キャンバス"></canvas>
+      <div id="score-display" class="score-card mt-3 rounded-xl p-3 text-center hidden">
+        <div class="text-xs text-stone-700">採点結果</div>
+        <div id="score-val" class="text-4xl font-bold accent mono glow pop" aria-live="polite">0点</div>
+        <div id="score-comment" class="text-xs text-stone-600 mt-1"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="bg-white/40 rounded-2xl p-4 mt-4">
+    <h2 class="text-sm font-bold text-stone-700 mb-2">スコア履歴</h2>
+    <ul id="history" class="text-sm space-y-1" aria-live="polite"></ul>
+    <p id="empty" class="text-xs text-stone-500 italic">まだ採点履歴はありません</p>
+  </section>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => document.querySelectorAll(s);
+const KEY = 'kanji-stroke-trainer:scores';
+
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+// 12 kanji with simplified stroke data (200x200 viewBox)
+// each stroke = array of [x, y] points (straight or curve-as-polyline)
+const KANJI = [
+  { ch: '一', strokes: [[[30,100],[170,100]]] },
+  { ch: '二', strokes: [[[40,70],[160,70]],[[30,140],[170,140]]] },
+  { ch: '三', strokes: [[[40,55],[160,55]],[[50,100],[150,100]],[[30,150],[170,150]]] },
+  { ch: '十', strokes: [[[30,100],[170,100]],[[100,30],[100,170]]] },
+  { ch: '口', strokes: [[[50,50],[150,50],[150,150]],[[50,50],[50,150]],[[50,150],[150,150]]] },
+  { ch: '日', strokes: [[[50,40],[150,40],[150,160]],[[50,40],[50,160]],[[50,100],[150,100]],[[50,160],[150,160]]] },
+  { ch: '月', strokes: [[[55,40],[55,170],[40,180]],[[55,40],[150,40],[150,160],[130,175]],[[55,90],[150,90]],[[55,135],[150,135]]] },
+  { ch: '木', strokes: [[[30,75],[170,75]],[[100,30],[100,180]],[[100,90],[40,170]],[[100,90],[160,170]]] },
+  { ch: '水', strokes: [[[100,30],[100,170]],[[100,80],[60,140]],[[70,70],[130,130]],[[100,80],[160,140]]] },
+  { ch: '火', strokes: [[[100,40],[100,150]],[[100,80],[60,40]],[[50,170],[100,110]],[[100,110],[150,170]]] },
+  { ch: '山', strokes: [[[60,160],[60,80],[80,80],[80,140],[120,140],[120,80],[140,80],[140,160]],[[60,160],[140,160]]] },
+  { ch: '川', strokes: [[[50,40],[40,170]],[[100,50],[100,170]],[[150,40],[160,170]]] },
+];
+
+let activeIdx = 0;
+let userStrokes = [];      // array of strokes; each stroke = array of [x,y]
+let currentStroke = null;
+let drawing = false;
+
+function buildTabs() {
+  const tabs = $('#tabs');
+  tabs.innerHTML = KANJI.map((k, i) => `
+    <button class="tab-btn ${i===activeIdx?'active':''}" data-i="${i}" role="tab" aria-label="漢字 ${escapeHtml(k.ch)}">${escapeHtml(k.ch)}</button>
+  `).join('');
+  tabs.querySelectorAll('.tab-btn').forEach(b => {
+    b.addEventListener('click', () => {
+      activeIdx = parseInt(b.dataset.i);
+      buildTabs();
+      renderGuide();
+      clearPad();
+      $('#score-display').classList.add('hidden');
+    });
+  });
+}
+
+function pathFromStroke(stroke) {
+  if (!stroke || stroke.length === 0) return '';
+  return 'M ' + stroke.map(p => `${p[0]} ${p[1]}`).join(' L ');
+}
+
+function renderGuide() {
+  const k = KANJI[activeIdx];
+  const svg = $('#guide');
+  const paths = k.strokes.map((s, i) =>
+    `<path class="stroke-guide" d="${pathFromStroke(s)}" data-i="${i}" />`
+  ).join('');
+  svg.innerHTML = paths;
+  $('#stroke-count').textContent = `画数: ${k.strokes.length}画`;
+}
+
+function playAnim() {
+  const k = KANJI[activeIdx];
+  const svg = $('#guide');
+  svg.innerHTML = k.strokes.map(s =>
+    `<path class="stroke-anim" d="${pathFromStroke(s)}" />`
+  ).join('');
+  const animPaths = svg.querySelectorAll('.stroke-anim');
+  animPaths.forEach((p, i) => {
+    const len = p.getTotalLength();
+    p.style.strokeDasharray = len;
+    p.style.strokeDashoffset = len;
+    setTimeout(() => p.classList.add('show'), 80 + i * 700);
+  });
+  setTimeout(renderGuide, 80 + animPaths.length * 700 + 1600);
+}
+
+// Canvas drawing (400x400 internal coords mapped to 200x200 guide coords)
+const cv = $('#pad');
+const ctx = cv.getContext('2d');
+
+function setupCanvas() {
+  ctx.lineWidth = 8;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#1c1917';
+  clearPad();
+}
+
+function clearPad() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = 'rgba(255,255,255,0.0)';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  userStrokes = [];
+}
+
+function canvasPoint(e) {
+  const r = cv.getBoundingClientRect();
+  const pt = e.touches ? e.touches[0] : e;
+  const x = (pt.clientX - r.left) * (cv.width / r.width);
+  const y = (pt.clientY - r.top) * (cv.height / r.height);
+  return [x, y];
+}
+
+function onDown(e) {
+  e.preventDefault();
+  drawing = true;
+  currentStroke = [canvasPoint(e)];
+  userStrokes.push(currentStroke);
+  ctx.beginPath();
+  ctx.moveTo(currentStroke[0][0], currentStroke[0][1]);
+}
+function onMove(e) {
+  if (!drawing) return;
+  e.preventDefault();
+  const p = canvasPoint(e);
+  currentStroke.push(p);
+  ctx.lineTo(p[0], p[1]);
+  ctx.stroke();
+}
+function onUp() { drawing = false; currentStroke = null; }
+
+cv.addEventListener('mousedown', onDown);
+cv.addEventListener('mousemove', onMove);
+window.addEventListener('mouseup', onUp);
+cv.addEventListener('touchstart', onDown, { passive: false });
+cv.addEventListener('touchmove', onMove, { passive: false });
+window.addEventListener('touchend', onUp);
+
+// Scoring: compute average distance of user points to nearest guide segment
+function distToSeg(p, a, b) {
+  const ax = a[0], ay = a[1], bx = b[0], by = b[1];
+  const dx = bx - ax, dy = by - ay;
+  const len2 = dx*dx + dy*dy;
+  if (len2 === 0) return Math.hypot(p[0]-ax, p[1]-ay);
+  let t = ((p[0]-ax)*dx + (p[1]-ay)*dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  const cx = ax + t*dx, cy = ay + t*dy;
+  return Math.hypot(p[0]-cx, p[1]-cy);
+}
+
+function score() {
+  if (userStrokes.length === 0) {
+    showScore(0, 'まだ何も描かれていません');
+    return;
+  }
+  const k = KANJI[activeIdx];
+  // Collect all guide segments in 200x200 -> remap to 400x400 (×2)
+  const segs = [];
+  k.strokes.forEach(s => {
+    for (let i = 1; i < s.length; i++) {
+      segs.push([[s[i-1][0]*2, s[i-1][1]*2], [s[i][0]*2, s[i][1]*2]]);
+    }
+  });
+  let total = 0, count = 0;
+  userStrokes.forEach(stroke => {
+    stroke.forEach(p => {
+      let min = Infinity;
+      segs.forEach(([a,b]) => { const d = distToSeg(p, a, b); if (d < min) min = d; });
+      total += min;
+      count++;
+    });
+  });
+  if (count === 0) { showScore(0, 'まだ何も描かれていません'); return; }
+  const avg = total / count;
+  // Map avg (px in 400x400) -> 0-100; 0px=100, >=60px=0
+  const raw = Math.max(0, Math.min(100, Math.round(100 - (avg / 60) * 100)));
+  // Penalty if stroke count diff
+  const expected = k.strokes.length;
+  const diff = Math.abs(userStrokes.length - expected);
+  const penalty = Math.min(40, diff * 10);
+  const finalScore = Math.max(0, raw - penalty);
+  let comment = '';
+  if (finalScore >= 90) comment = '達筆！見事です';
+  else if (finalScore >= 70) comment = '良いなぞりです';
+  else if (finalScore >= 50) comment = 'もう少し丁寧に';
+  else comment = '筆順アニメをもう一度確認してみましょう';
+  if (diff > 0) comment += `（画数 ${userStrokes.length}/${expected}）`;
+  showScore(finalScore, comment);
+  saveScore(k.ch, finalScore);
+}
+
+function showScore(val, comment) {
+  $('#score-display').classList.remove('hidden');
+  const v = $('#score-val');
+  v.textContent = val + '点';
+  v.classList.remove('pop'); void v.offsetWidth; v.classList.add('pop');
+  $('#score-comment').textContent = comment;
+}
+
+function saveScore(ch, val) {
+  const h = JSON.parse(localStorage.getItem(KEY) || '[]');
+  h.unshift({ ch, val, at: Date.now() });
+  while (h.length > 20) h.pop();
+  localStorage.setItem(KEY, JSON.stringify(h));
+  renderHistory();
+}
+
+function renderHistory() {
+  const h = JSON.parse(localStorage.getItem(KEY) || '[]');
+  if (h.length === 0) {
+    $('#empty').classList.remove('hidden');
+    $('#history').innerHTML = '';
+    return;
+  }
+  $('#empty').classList.add('hidden');
+  $('#history').innerHTML = h.map(r => {
+    const d = new Date(r.at);
+    const ts = `${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+    return `<li class="flex justify-between border-b border-stone-300/40 py-1">
+      <span class="text-stone-700">${escapeHtml(r.ch)} <span class="text-xs text-stone-500 ml-2">${escapeHtml(ts)}</span></span>
+      <span class="mono accent font-bold">${escapeHtml(String(r.val))}点</span>
+    </li>`;
+  }).join('');
+}
+
+$('#play-anim').addEventListener('click', playAnim);
+$('#clear-pad').addEventListener('click', () => { clearPad(); $('#score-display').classList.add('hidden'); });
+$('#score-btn').addEventListener('click', score);
+
+buildTabs();
+renderGuide();
+setupCanvas();
+renderHistory();
+</script>
+</body>
+</html>
